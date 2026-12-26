@@ -1,0 +1,22 @@
+services:
+  slskd-partage:
+    image: python:3.13-alpine
+    container_name: slskd-partage
+    user: "1000:1000" # propriétaire des fichiers
+    command: ["python3", "-u", "/app/app.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${BIND_IP:-127.0.0.1}:5031:5031"
+    environment:
+      - SLSKD_URL=${SLSKD_URL:?}
+      - SLSKD_USER=${SLSKD_USER:?}
+      - SLSKD_PASS=${SLSKD_PASS:?}
+      - MUSIC=/data/music
+      - SHARE=/data/partage-soulseek
+    volumes:
+      - ./app:/app:ro
+      # Un seul montage pour les deux dossiers : indispensable aux hardlinks
+      - ${DATA_DIR:?}:/data
