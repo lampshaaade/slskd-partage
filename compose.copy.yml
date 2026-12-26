@@ -1,0 +1,12 @@
+# Musique et partage dans deux dossiers sans parent commun, ou sur deux disques.
+# À activer dans .env : COMPOSE_FILE=compose.yml:compose.copy.yml (Docker Compose 2.24 ou plus)
+services:
+  slskd-partage:
+    environment:
+      - MUSIC=/music
+      - SHARE=/share
+      - SHARE_MODE=copy
+    volumes: !override
+      - ./app:/app:ro
+      - ${MUSIC_DIR:?}:/music:ro
+      - ${SHARE_DIR:?}:/share

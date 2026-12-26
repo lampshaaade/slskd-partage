@@ -1,11 +1,14 @@
-"""Petite page web : choisir les albums partagés sur Soulseek (hardlinks) et voir les stats slskd."""
-import base64, hmac, json, os, shutil, threading, urllib.parse, urllib.request
+"""Petite page web : choisir les albums partagés sur Soulseek (hardlinks ou copies) et voir les stats slskd."""
+import base64, errno, hmac, json, os, shutil, sys, threading, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MUSIC, SHARE = os.environ.get("MUSIC", "/data/music"), os.environ.get("SHARE", "/data/partage-soulseek")
+MODE = os.environ.get("SHARE_MODE", "hardlink").strip().lower()
 URL, USER, PASS = os.environ["SLSKD_URL"], os.environ["SLSKD_USER"], os.environ["SLSKD_PASS"]
 AUTH = "Basic " + base64.b64encode(f"{USER}:{PASS}".encode()).decode()
 HTML = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), "rb").read()
 AUDIO = (".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".ape", ".wv", ".wma")
+TMP = ".partage-tmp"
+NO_LINK = "Hardlink impossible entre ces dossiers : utiliser un seul montage sur le même disque, ou SHARE_MODE=copy"
 lock, token = threading.Lock(), [None]
 
 def albums(root):
@@ -31,7 +34,7 @@ def state():
     lib, sh = albums(MUSIC), albums(SHARE)
     by = {i: k for k, v in sh.items() for i in v["ino"]}
     row = lambda k, v: {"path": k, "files": v["files"], "size": v["size"]}
-    return {"library": [{**row(k, v), "shared": next((by[i] for i in v["ino"] if i in by), k if k in sh else None)} for k, v in lib.items()],
+    return {"mode": MODE, "library": [{**row(k, v), "shared": next((by[i] for i in v["ino"] if i in by), k if k in sh else None)} for k, v in lib.items()],
             "shared": [row(k, v) for k, v in sh.items()]}
 
 def api(path, method="GET", retry=True):
@@ -54,15 +57,23 @@ def share(path):
     if path not in albums(MUSIC): raise ValueError("Album introuvable")
     src, dst = os.path.join(MUSIC, path), os.path.join(SHARE, path)
     if os.path.exists(dst): raise ValueError("Déjà partagé")
-    made = []
+    files = []
+    for r, ds, fs in os.walk(src):
+        if "/" not in path: ds.clear()
+        files += [os.path.join(r, f) for f in fs if not os.path.islink(os.path.join(r, f))]
+    if MODE == "copy" and sum(os.path.getsize(f) for f in files) > shutil.disk_usage(SHARE).free:
+        raise ValueError("Pas assez de place pour copier cet album")
+    # Préparé à part puis renommé : un échec ne laisse jamais d'album incomplet dans le partage
+    tmp = os.path.join(SHARE, TMP); shutil.rmtree(tmp, ignore_errors=True)
     try:
-        for r, ds, fs in os.walk(src):
-            if "/" not in path: ds.clear()
-            t = os.path.normpath(os.path.join(dst, os.path.relpath(r, src))); os.makedirs(t, exist_ok=True)
-            for f in fs:
-                if not os.path.islink(os.path.join(r, f)): os.link(os.path.join(r, f), os.path.join(t, f)); made.append(f)
-    except OSError:
-        shutil.rmtree(dst, ignore_errors=True); raise
+        for f in files:
+            t = os.path.join(tmp, os.path.relpath(f, src)); os.makedirs(os.path.dirname(t), exist_ok=True)
+            shutil.copy2(f, t) if MODE == "copy" else os.link(f, t)
+        os.makedirs(os.path.dirname(dst), exist_ok=True); os.rename(tmp, dst)
+    except OSError as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if MODE == "hardlink" and e.errno in (errno.EXDEV, errno.EPERM, errno.ENOTSUP): raise ValueError(NO_LINK)
+        raise
 
 def unshare(path):
     if path not in albums(SHARE): raise ValueError("Album non partagé")
@@ -84,7 +95,7 @@ def stats():
     act = [{"user": u["username"], "file": f["filename"].replace("\\", "/").split("/")[-1], "state": f["state"], "pct": f.get("percentComplete") or 0, "speed": f.get("averageSpeed") or 0}
            for u in api("/transfers/uploads") for d in u["directories"] for f in d["files"] if "Completed" not in f["state"]]
     q = "/telemetry/reports/transfers/"
-    return {"user": a["user"]["username"], "online": a["server"]["isLoggedIn"], "vpn": a.get("vpn") or {}, "shares": a["user"]["statistics"],
+    return {"mode": MODE, "user": a["user"]["username"], "online": a["server"]["isLoggedIn"], "vpn": a.get("vpn") or {}, "shares": a["user"]["statistics"],
             "up": tot("Upload"), "down": tot("Download"), "active": act,
             "top": api(q + "leaderboard?direction=Upload") or [], "dirs": api(q + "directories?direction=Upload") or []}
 
@@ -127,4 +138,21 @@ class H(BaseHTTPRequestHandler):
         except OSError as e: print("erreur :", e, flush=True); self.send(500, {"error": "Erreur disque : " + (e.strerror or "inconnue")})
     def log_message(self, *a): pass
 
-print("prêt", flush=True); ThreadingHTTPServer(("", 5031), H).serve_forever()
+def check():
+    """Refuse une configuration dangereuse, signale des hardlinks impossibles."""
+    if MODE not in ("hardlink", "copy"): sys.exit(f"SHARE_MODE doit valoir hardlink ou copy, pas « {MODE} »")
+    for name, d in (("MUSIC", MUSIC), ("SHARE", SHARE)):
+        if not os.path.isdir(d): sys.exit(f"{name} : dossier introuvable ({d})")
+    m, s = os.path.realpath(MUSIC), os.path.realpath(SHARE)
+    if os.path.commonpath([m, s]) in (m, s): sys.exit("MUSIC et SHARE doivent être deux dossiers séparés, aucun dans l'autre")
+    if not os.access(SHARE, os.W_OK): sys.exit(f"SHARE : écriture impossible ({SHARE})")
+    if MODE == "hardlink":
+        f = next((os.path.join(r, f) for r, _, fs in os.walk(MUSIC) for f in fs if not os.path.islink(os.path.join(r, f))), None)
+        if f:
+            t = os.path.join(SHARE, TMP + "-test")
+            try: os.link(f, t); os.unlink(t)
+            except OSError as e: print("attention :", NO_LINK, f"({e.strerror})", flush=True)
+
+if __name__ == "__main__":
+    check(); print(f"prêt (mode {MODE})", flush=True)
+    ThreadingHTTPServer(("", 5031), H).serve_forever()
