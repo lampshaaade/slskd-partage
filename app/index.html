@@ -10,12 +10,20 @@ input{width:100%;padding:11px 12px;font:inherit;border:1px solid var(--ln);borde
 .t{flex:1;min-width:0}.t b,.t span{display:block;overflow-wrap:anywhere}.t span,.mu{color:var(--mu);font-size:.88rem}
 .b{font:inherit;font-size:.92rem;padding:9px 13px;border-radius:8px;border:1px solid var(--ac);background:none;color:var(--ac);cursor:pointer;flex:none}.b.off{border-color:var(--ln);color:var(--tx)}.b.sure{background:var(--ac);color:var(--on)}.b.off.sure{background:none;border-color:var(--dg);color:var(--dg)}.b:disabled{opacity:.5}
 :focus-visible{outline:2px solid var(--ac);outline-offset:2px}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--ln);border-radius:10px}td,th{text-align:left;padding:9px 12px;border-top:1px solid var(--ln);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}tr:first-child>*{border-top:0}th{font-weight:500;color:var(--mu);overflow-wrap:break-word}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px}.bar label{font-size:.8rem;color:var(--mu);display:grid;gap:3px;flex:1 1 130px}[hidden]{display:none!important}
+select{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--ln);border-radius:8px;padding:8px;width:100%}.more{display:block;margin:14px auto}
 #msg{min-height:1.5em;color:var(--dg);margin:0 0 6px}.empty{color:var(--mu);padding:24px 4px}
 </style></head><body><main><h1>Partage Soulseek</h1>
 <nav role="tablist"><button role="tab" data-t="shared">Partagés</button><button role="tab" data-t="library">Ma musique</button><button role="tab" data-t="stats">Statistiques</button></nav>
-<p id="msg" role="status"></p><input id="q" type="search" placeholder="Filtrer par artiste ou album" aria-label="Filtrer"><div id="out"></div></main>
+<p id="msg" role="status"></p><input id="q" type="search" placeholder="Filtrer par artiste ou album" aria-label="Filtrer">
+<div class="bar" id="bar"><label>Trier par<select id="sort"><option value="artist">Artiste</option><option value="album">Album</option><option value="added">Date d’ajout</option><option value="year">Année de sortie</option><option value="size">Taille</option><option value="files">Nombre de titres</option></select></label>
+<label>Ordre<select id="dir"><option value="1">Croissant</option><option value="-1">Décroissant</option></select></label>
+<label id="stL">Statut<select id="st"><option value="">Tous</option><option value="on">Partagés</option><option value="off">Non partagés</option></select></label>
+<label id="fmL">Format<select id="fm"><option value="">Tous</option></select></label><button class="b off" id="re">Actualiser</button></div><p class="mu" id="n" role="status"></p><div id="out"></div></main>
 <script>
-const $=s=>document.querySelector(s),out=$('#out');let tab=location.hash.slice(1)||'shared',data=null,timer;
+const $=s=>document.querySelector(s),out=$('#out');let tab=location.hash.slice(1)||'shared',data=null,timer,max=100;
+const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[’']/g,"'").toLowerCase(),cmp=new Intl.Collator('fr',{numeric:true,sensitivity:'base'}).compare;
+const split=p=>{const i=p.indexOf('/');return i<0?['',p]:[p.slice(0,i),p.slice(i+1)]},day=t=>new Date(t*1000).toLocaleDateString('fr-FR');
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 const size=b=>{const u=['o','Ko','Mo','Go','To'];let i=0;while(b>=1000&&i<4){b/=1000;i++}return b.toLocaleString('fr-FR',{maximumFractionDigits:i>2?1:0})+' '+u[i]};
 async function call(u,body){const r=await fetch(u,body?{method:'POST',headers:{'Content-Type':'application/json','X-Partage':'1'},body:JSON.stringify(body)}:{});const j=await r.json();if(!r.ok)throw Error(j.error||'Erreur');return j}
@@ -23,17 +31,25 @@ function button(on,path){const base=on?'Retirer':'Partager',b=el('button',{class
  b.onclick=async()=>{if(!armed){armed=1;b.classList.add('sure');b.textContent=on?'Confirmer le retrait':'Confirmer la diffusion';setTimeout(()=>{if(b.isConnected&&!b.disabled){armed=0;b.classList.remove('sure');b.textContent=base}},4000);return}
   b.disabled=true;$('#msg').textContent='';try{data=await call(on?'/api/unshare':'/api/share',{path});draw()}catch(e){$('#msg').textContent=e.message;b.disabled=false}};return b}
 function row(a,on,target,where){const i=a.path.indexOf('/'),img=el('img',{alt:'',loading:'lazy',src:'/cover?in='+where+'&path='+encodeURIComponent(a.path)});img.onerror=()=>img.replaceWith(el('div',{className:'ph'}));
- return el('div',{className:'row'},img,el('div',{className:'t'},el('b',{textContent:a.path.slice(i+1)}),el('span',{textContent:(i>0?a.path.slice(0,i)+' · ':'')+a.files+' titres · '+size(a.size)})),button(on,target))}
+ return el('div',{className:'row'},img,el('div',{className:'t'},el('b',{textContent:a.path.slice(i+1)}),el('span',{textContent:(i>0?a.path.slice(0,i)+' · ':'')+a.files+' titre'+(a.files>1?'s':'')+' · '+size(a.size)+' · '+a.formats.join(', ')+' · '+(where==='shared'?'partagé le ':'ajouté le ')+day(a.added)})),button(on,target))}
 const table=r=>el('table',{},el('tbody',{},...r.map(([k,...v])=>el('tr',{},el('th',{scope:'row',textContent:k}),...v.map(x=>el('td',{textContent:x}))))));
 function draw(){document.querySelectorAll('nav button').forEach(b=>{b.setAttribute('aria-selected',b.dataset.t===tab);if(data&&b.dataset.t!=='stats')b.textContent=(b.dataset.t==='shared'?'Partagés':'Ma musique')+' ('+data[b.dataset.t].length+')'});
- $('#q').hidden=tab==='stats';if(tab==='stats'||!data)return;const f=$('#q').value.toLowerCase(),l=data[tab].filter(a=>a.path.toLowerCase().includes(f));
- out.replaceChildren(...(l.length?l.map(a=>tab==='shared'?row(a,true,a.path,'shared'):row(a,!!a.shared,a.shared||a.path,'library')):[el('p',{className:'empty',textContent:f?'Aucun album ne correspond.':tab==='shared'?'Rien n’est partagé. Ajoute un album depuis « Ma musique ».':'Aucun album dans la bibliothèque.'})]))}
+ $('#q').hidden=$('#bar').hidden=$('#n').hidden=tab==='stats';$('#stL').hidden=tab!=='library';if(tab==='stats'||!data)return;
+ const all=data[tab],F=$('#fm'),fs=[...new Set(all.flatMap(a=>a.formats))].sort(),keep=F.value||F.dataset.w||'';F.replaceChildren(el('option',{value:'',textContent:'Tous'}),...fs.map(x=>el('option',{value:x,textContent:x})));F.value=fs.includes(keep)?keep:'';$('#fmL').hidden=fs.length<2;
+ const words=norm($('#q').value).split(/\s+/).filter(Boolean),st=tab==='library'?$('#st').value:'',k=$('#sort').value,d=+$('#dir').value;
+ const l=all.filter(a=>{const p=norm(a.path);return words.every(w=>p.includes(w))&&(!F.value||a.formats.includes(F.value))&&(!st||!!a.shared===(st==='on'))});
+ const by=(a,b)=>{const[x,X]=split(a.path),[y,Y]=split(b.path);return k==='album'?d*cmp(X,Y)||cmp(x,y):k==='artist'?d*cmp(x,y)||(a.year??9999)-(b.year??9999)||cmp(X,Y):(a[k]==null)-(b[k]==null)||d*(a[k]-b[k])||cmp(a.path,b.path)};
+ l.sort(by);const some=words.length||F.value||st;$('#n').textContent=l.length+(some?' sur '+all.length:'')+' album'+((some?all.length:l.length)>1?'s':'')+' · '+size(l.reduce((t,a)=>t+a.size,0));
+ out.replaceChildren(...(l.length?l.slice(0,max).map(a=>tab==='shared'?row(a,true,a.path,'shared'):row(a,!!a.shared,a.shared||a.path,'library')):[el('p',{className:'empty',textContent:some?'Aucun album ne correspond à ces filtres.':tab==='shared'?'Rien n’est partagé. Ajoute un album depuis « Ma musique ».':'Aucun album dans la bibliothèque.'})]));
+ if(l.length>max)out.append(el('button',{className:'b more',textContent:'Afficher plus ('+(l.length-max)+' restants)',onclick:()=>{max+=100;draw()}}))}
+const prefs=['sort','dir','st','fm'];function restore(){try{const p=JSON.parse(localStorage.partage||'{}');prefs.forEach(i=>{if(i==='fm')$('#fm').dataset.w=p.fm||'';else if(p[i]!=null)$('#'+i).value=p[i]})}catch{}}
+function changed(e){if(e.target.id==='sort')$('#dir').value=['added','size','files'].includes(e.target.value)?'-1':'1';$('#fm').dataset.w=$('#fm').value;try{localStorage.partage=JSON.stringify(Object.fromEntries(prefs.map(i=>[i,$('#'+i).value])))}catch{}max=100;draw()}
 async function stats(){try{const s=await call('/api/stats');if(tab!=='stats')return;const line=x=>[[x.count+' fichiers',size(x.bytes),x.users+' utilisateur'+(x.users>1?'s':''),...(x.speed?[size(x.speed)+'/s en moyenne']:[]),x.failed+' échec'+(x.failed>1?'s':'')].join(' · ')];
  const h=t=>el('h2',{textContent:t});out.replaceChildren(table([['Compte',s.user+(s.online?' · connecté':' · déconnecté')],['VPN',s.vpn.isConnected?(s.vpn.location||'connecté')+' · port '+(s.vpn.forwardedPort||'–'):'déconnecté'],['Fichiers partagés',s.shares.fileCount+' (images comprises)'],['Mode de partage',s.mode==='copy'?'copie':'hardlink']]),
  h('Sept derniers jours'),table([['Envoyé',...line(s.up)],['Reçu',...line(s.down)]]),h('Envois en cours'),s.active.length?table(s.active.map(a=>[a.user,a.file,/InProgress/.test(a.state)?Math.round(a.pct)+' % · '+size(a.speed)+'/s':'en attente'])):el('p',{className:'mu',textContent:'Aucun envoi en cours.'}),
  h('Utilisateurs les plus servis'),s.top.length?table(s.top.slice(0,10).map(x=>[x.username,(x.count??0)+' fichiers',size(x.totalBytes??0)])):el('p',{className:'mu',textContent:'Aucun envoi pour l’instant.'}),
  h('Dossiers les plus demandés'),s.dirs.length?table(s.dirs.slice(0,10).map(x=>[(x.directory||'').replace(/\\/g,'/'),(x.count??0)+' fichiers'])):el('p',{className:'mu',textContent:'Aucun envoi pour l’instant.'}));$('#msg').textContent=''}catch(e){$('#msg').textContent=e.message}}
-function go(t){tab=['shared','library','stats'].includes(t)?t:'shared';history.replaceState(0,'','#'+tab);$('#msg').textContent='';out.replaceChildren(el('p',{className:'empty',textContent:'Chargement…'}));clearInterval(timer);draw();if(tab==='stats'){stats();timer=setInterval(stats,10000)}else load()}
-async function load(){try{data=await call('/api/state');draw()}catch(e){$('#msg').textContent=e.message}}
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));$('#q').oninput=draw;go(tab);
+function go(t){tab=['shared','library','stats'].includes(t)?t:'shared';history.replaceState(0,'','#'+tab);$('#msg').textContent='';max=100;out.replaceChildren(el('p',{className:'empty',textContent:'Chargement…'}));clearInterval(timer);draw();if(tab==='stats'){stats();timer=setInterval(stats,10000)}else load()}
+async function load(fresh){const b=$('#re');b.disabled=true;try{data=await call('/api/state'+(fresh?'?refresh':''));draw()}catch(e){$('#msg').textContent=e.message}b.disabled=false}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));$('#q').oninput=()=>{max=100;draw()};prefs.forEach(i=>$('#'+i).onchange=changed);$('#re').onclick=()=>load(true);restore();go(tab);
 </script></body></html>

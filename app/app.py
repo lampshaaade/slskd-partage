@@ -1,5 +1,5 @@
 """Petite page web : choisir les albums partagés sur Soulseek (hardlinks ou copies) et voir les stats slskd."""
-import base64, errno, hmac, json, os, shutil, sys, threading, urllib.error, urllib.parse, urllib.request
+import base64, errno, hmac, json, os, re, shutil, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MUSIC, SHARE = os.environ.get("MUSIC", "/data/music"), os.environ.get("SHARE", "/data/partage-soulseek")
 MODE = os.environ.get("SHARE_MODE", "hardlink").strip().lower()
@@ -9,31 +9,41 @@ HTML = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html
 AUDIO = (".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".ape", ".wv", ".wma")
 TMP = ".partage-tmp"
 NO_LINK = "Hardlink impossible entre ces dossiers : utiliser un seul montage sur le même disque, ou SHARE_MODE=copy"
-lock, token = threading.Lock(), [None]
+CACHE = 300  # secondes avant de relire la bibliothèque
+lock, scan_lock, token, cache = threading.Lock(), threading.Lock(), [None], {}
 
 def albums(root):
     """Albums = racine/Artiste/Album, ou racine/Dossier s'il contient directement des fichiers."""
     out = {}
-    def info(files):
+    def info(d, files):
         st = [(f, os.stat(f)) for f in files]
-        return {"files": sum(f.lower().endswith(AUDIO) for f in files), "size": sum(s.st_size for _, s in st),
+        ds = os.stat(d); y = re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", os.path.basename(d))
+        return {"files": sum(f.lower().endswith(AUDIO) for f in files), "added": int(getattr(ds, "st_birthtime", ds.st_mtime)), "year": int(y[-1]) if y else None,
+                "formats": sorted({f.rsplit(".", 1)[-1].upper() for f in files if f.lower().endswith(AUDIO)}), "size": sum(s.st_size for _, s in st),
                 "ino": {s.st_ino for f, s in st if f.lower().endswith(AUDIO)}}
     for top in sorted(os.listdir(root), key=str.lower):
         p = os.path.join(root, top)
         if top.startswith(".") or os.path.islink(p) or not os.path.isdir(p): continue
         direct = [e.path for e in os.scandir(p) if e.is_file(follow_symlinks=False)]
-        if any(f.lower().endswith(AUDIO) for f in direct): out[top] = info(direct)
+        if any(f.lower().endswith(AUDIO) for f in direct): out[top] = info(p, direct)
         for sub in sorted(os.listdir(p), key=str.lower):
             q = os.path.join(p, sub)
             if os.path.islink(q) or not os.path.isdir(q): continue
             files = [os.path.join(r, f) for r, _, fs in os.walk(q) for f in fs if not os.path.islink(os.path.join(r, f))]
-            if files: out[top + "/" + sub] = info(files)
+            if files: out[top + "/" + sub] = info(q, files)
     return out
 
-def state():
-    lib, sh = albums(MUSIC), albums(SHARE)
+def library(fresh=False):
+    """Bibliothèque en cache : la relire entièrement peut être long."""
+    with scan_lock:
+        if fresh or cache.get("root") != MUSIC or time.monotonic() - cache["at"] > CACHE:
+            cache.update(root=MUSIC, data=albums(MUSIC), at=time.monotonic())
+        return cache["data"]
+
+def state(fresh=False):
+    lib, sh = library(fresh), albums(SHARE)
     by = {i: k for k, v in sh.items() for i in v["ino"]}
-    row = lambda k, v: {"path": k, "files": v["files"], "size": v["size"]}
+    row = lambda k, v: {"path": k, **{x: v[x] for x in ("files", "size", "added", "year", "formats")}}
     return {"mode": MODE, "library": [{**row(k, v), "shared": next((by[i] for i in v["ino"] if i in by), k if k in sh else None)} for k, v in lib.items()],
             "shared": [row(k, v) for k, v in sh.items()]}
 
@@ -54,8 +64,8 @@ def rescan():
     except Exception as e: print("scan slskd impossible :", e, flush=True)
 
 def share(path):
-    if path not in albums(MUSIC): raise ValueError("Album introuvable")
     src, dst = os.path.join(MUSIC, path), os.path.join(SHARE, path)
+    if path not in library() or not os.path.isdir(src): raise ValueError("Album introuvable, actualise la liste")
     if os.path.exists(dst): raise ValueError("Déjà partagé")
     files = []
     for r, ds, fs in os.walk(src):
@@ -114,7 +124,7 @@ class H(BaseHTTPRequestHandler):
         if not self.ok(): return
         try:
             if u.path == "/": return self.send(200, HTML, "text/html; charset=utf-8", (("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"),))
-            if u.path == "/api/state": return self.send(200, state())
+            if u.path == "/api/state": return self.send(200, state("refresh" in urllib.parse.parse_qs(u.query, keep_blank_values=True)))
             if u.path == "/api/stats": return self.send(200, stats())
             if u.path == "/cover":
                 q = urllib.parse.parse_qs(u.query); root = SHARE if q.get("in") == ["shared"] else MUSIC; p = q.get("path", [""])[0]

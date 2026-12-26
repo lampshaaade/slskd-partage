@@ -3,8 +3,10 @@
 Petite page web pour choisir, album par album, ce que l'on partage sur Soulseek avec [slskd](https://github.com/slskd/slskd).
 
 - **Partagés** : les albums diffusés, avec un bouton pour les retirer.
-- **Ma musique** : la bibliothèque, avec pochettes, filtre et bouton de partage.
+- **Ma musique** : la bibliothèque, avec pochettes et bouton de partage.
 - **Statistiques** : état du compte et du VPN, envois et réceptions, utilisateurs et dossiers les plus demandés.
+
+Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection.
 
 Le partage se fait par **hardlinks** (aucune place en plus) ou par **copie**, au choix. Retirer un album du partage ne touche jamais la bibliothèque. Un scan slskd est lancé après chaque changement.
 
@@ -54,6 +56,12 @@ SHARE_DIR=/mnt/autre-disque/partage
 Changer de mode n'affecte que les prochains albums partagés. Au démarrage, `docker logs slskd-partage` signale un dossier introuvable ou des hardlinks impossibles.
 
 Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD_URL`, `SLSKD_USER` et `SLSKD_PASS`.
+
+## Bon à savoir
+
+- **Date d'ajout** : date de dernière modification du dossier de l'album. Linux n'expose pas simplement la date de création à Python ; ajouter ou retirer un fichier de l'album la met donc à jour.
+- **Année** : lue dans le nom du dossier, par exemple `Album (1977)`.
+- La bibliothèque est gardée en mémoire 5 minutes. Le bouton **Actualiser** la relit tout de suite.
 
 ## Tests
 
