@@ -106,6 +106,15 @@ class Partage(unittest.TestCase):
         for p in ("/etc", os.path.join(self.d, "lien"), self.d + "/..", self.d + "x", "m"):
             with self.subTest(p), self.assertRaises(ValueError): app.dirs(p)
         self.assertEqual(app.dirs("")["dirs"][0]["path"], os.path.realpath(self.d))
+    def test_nouveautes(self):
+        self.assertEqual(app.sync({}), {"supported": False}); self.assertFalse(app.sync_state()["supported"])
+        with mock.patch.object(app, "SYNC", app.CONFIG):
+            n = app.sync({})["id"]
+            with open(os.path.join(app.CONFIG, "demande")) as h: self.assertEqual(int(h.read()), n)
+            self.assertEqual(app.sync_state()["request"], 0)
+            with open(os.path.join(app.CONFIG, "etat.json"), "w") as h: h.write('{"running": false, "request": %d}' % n)
+            self.assertEqual(app.sync_state(), {"running": False, "request": n, "supported": True})
+        with mock.patch.object(app, "SYNC", "/inexistant"), self.assertRaises(ValueError): app.sync({})
     @mock.patch("time.sleep")
     def test_compte(self, _):
         h = lambda u, p: "Basic " + base64.b64encode(f"{u}:{p}".encode()).decode()

@@ -69,7 +69,7 @@ Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD
 - **Albums incomplets** : déduits des trous dans la numérotation et du nombre de titres inscrit dans les tags (FLAC et MP3). C'est un indice, pas une certitude : des tags faux donnent un résultat faux.
 - **Durées** : affichées pour les FLAC seulement.
 - **Installation sur téléphone** : la page peut s'ajouter à l'écran d'accueil. Sur Android, l'installation en vraie application demande une adresse en HTTPS.
-- La bibliothèque est gardée en mémoire 5 minutes. Le bouton **Actualiser** la relit tout de suite.
+- La bibliothèque est gardée en mémoire 5 minutes. Le bouton **Chercher les nouveautés** la relit tout de suite et relance le scan slskd.
 
 ## Réglages depuis la page
 
@@ -79,6 +79,19 @@ Le `.env` donne les valeurs de départ. Les changements faits dans l'onglet **R�
 - Un nouveau dossier de partage doit être **vide**, car retirer un album y efface des fichiers.
 - **slskd doit partager le même dossier** : changer le partage ici ne modifie pas la configuration de slskd.
 - Le mot de passe de la page est enregistré sous forme d'empreinte. **Oublié ?** Supprimer `config/config.json` et redémarrer : les valeurs du `.env` reviennent.
+
+## Relier un outil de rangement (facultatif)
+
+Si un script range vos téléchargements (avec beets par exemple), **Chercher les nouveautés** peut le lancer. Monter un dossier commun et l'indiquer dans `SYNC_DIR` :
+
+- la page y écrit `demande`, un nombre qui augmente à chaque clic ;
+- le script y écrit `etat.json` :
+
+```json
+{"running": false, "request": 1700000000000, "sorted": ["Album"], "waiting": [{"name": "Autre", "why": "en cours"}], "error": null}
+```
+
+`request` reprend le nombre de la dernière demande traitée.
 
 ## Tests
 

@@ -7,6 +7,7 @@ MODE = os.environ.get("SHARE_MODE", "hardlink").strip().lower()
 URL, USER, PASS = os.environ["SLSKD_URL"], os.environ["SLSKD_USER"], os.environ["SLSKD_PASS"]
 CONFIG = os.environ.get("CONFIG_DIR", "/config")
 ROOTS = [os.path.realpath(x) for x in os.environ.get("ROOTS", "/data").split(":") if x]
+SYNC = os.environ.get("SYNC_DIR", "")  # facultatif : dossier d'échange avec un outil de rangement
 conf, passed = {}, set()  # réglages enregistrés depuis la page ; empreintes des connexions déjà validées
 HERE = os.path.dirname(os.path.abspath(__file__))
 asset = lambda n: open(os.path.join(HERE, n), "rb").read()
@@ -164,6 +165,7 @@ class H(BaseHTTPRequestHandler):
         if u.path in PUBLIC: return self.send(200, *PUBLIC[u.path], (("Cache-Control", "max-age=86400"),))
         if not self.ok(): return
         try:
+            if u.path == "/api/sync": return self.send(200, sync_state())
             if u.path == "/api/settings": return self.send(200, settings())
             if u.path == "/api/dirs": return self.send(200, dirs(urllib.parse.parse_qs(u.query).get("path", [""])[0]))
             if u.path == "/api/tracks":
@@ -187,14 +189,29 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get("X-Partage") != "1": return self.send(403, {"error": "Requête refusée"})
         try:
             b = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)))
-            other = {"/api/settings": set_paths, "/api/account": set_account, "/api/mkdir": mkdir}.get(self.path)
+            other = {"/api/settings": set_paths, "/api/account": set_account, "/api/mkdir": mkdir, "/api/sync": sync}.get(self.path)
             with lock: out = other(b) if other else {"/api/share": share, "/api/unshare": unshare}[self.path](b["path"])
-            if other in (None, set_paths): threading.Thread(target=rescan, daemon=True).start()
+            if other in (None, set_paths, sync): threading.Thread(target=rescan, daemon=True).start()
             self.send(200, out if other else state())
         except (KeyError, TypeError, json.JSONDecodeError): self.send(400, {"error": "Requête invalide"})
         except ValueError as e: self.send(409, {"error": str(e)})
         except OSError as e: print("erreur :", e, flush=True); self.send(500, {"error": "Erreur disque : " + (e.strerror or "inconnue")})
     def log_message(self, *a): pass
+
+def sync_state():
+    try:
+        with open(os.path.join(SYNC, "etat.json")) as h: return {**json.load(h), "supported": True}
+    except (OSError, ValueError): return {"supported": bool(SYNC), "running": False, "request": 0, "sorted": [], "waiting": [], "error": None}
+
+def sync(b):
+    """Demande à l'outil de rangement, s'il y en a un, de passer tout de suite."""
+    if not SYNC: return {"supported": False}
+    n = time.time_ns() // 1_000_000; t = os.path.join(SYNC, "demande.tmp")
+    try:
+        with open(t, "w") as h: h.write(str(n))
+        os.replace(t, os.path.join(SYNC, "demande"))
+    except OSError: raise ValueError("Demande impossible : SYNC_DIR n'est pas accessible en écriture")
+    return {"supported": True, "id": n}
 
 def problem(music, share, mode):
     """Première erreur d'une configuration, ou None."""
