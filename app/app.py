@@ -1,11 +1,13 @@
 """Petite page web : choisir les albums partagés sur Soulseek (hardlinks ou copies) et voir les stats slskd."""
-import base64, errno, hmac, json, os, re, shutil, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, binascii, errno, hashlib, hmac, json, os, re, shutil, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tags
 MUSIC, SHARE = os.environ.get("MUSIC", "/data/music"), os.environ.get("SHARE", "/data/partage-soulseek")
 MODE = os.environ.get("SHARE_MODE", "hardlink").strip().lower()
 URL, USER, PASS = os.environ["SLSKD_URL"], os.environ["SLSKD_USER"], os.environ["SLSKD_PASS"]
-AUTH = "Basic " + base64.b64encode(f"{USER}:{PASS}".encode()).decode()
+CONFIG = os.environ.get("CONFIG_DIR", "/config")
+ROOTS = [os.path.realpath(x) for x in os.environ.get("ROOTS", "/data").split(":") if x]
+conf, passed = {}, set()  # réglages enregistrés depuis la page ; empreintes des connexions déjà validées
 HERE = os.path.dirname(os.path.abspath(__file__))
 asset = lambda n: open(os.path.join(HERE, n), "rb").read()
 HTML = asset("index.html")
@@ -53,7 +55,7 @@ def albums(root, only=None):
             q = os.path.join(p, sub)
             if os.path.islink(q) or not os.path.isdir(q): continue
             files = [os.path.join(r, f) for r, _, fs in os.walk(q) for f in fs if not os.path.islink(os.path.join(r, f))]
-            if files: out[top + "/" + sub] = info(q, files)
+            if any(f.lower().endswith(AUDIO) for f in files): out[top + "/" + sub] = info(q, files)
     return out
 
 def library(fresh=False):
@@ -154,7 +156,7 @@ class H(BaseHTTPRequestHandler):
         for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), *extra): self.send_header(k, v)
         self.end_headers(); self.wfile.write(body)
     def ok(self):
-        if hmac.compare_digest((self.headers.get("Authorization") or "").encode(), AUTH.encode()): return True
+        if allowed(self.headers.get("Authorization")): return True
         self.send(401, {"error": "Connexion requise"}, extra=(("WWW-Authenticate", 'Basic realm="Partage Soulseek", charset="UTF-8"'),)); return False
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
@@ -162,6 +164,8 @@ class H(BaseHTTPRequestHandler):
         if u.path in PUBLIC: return self.send(200, *PUBLIC[u.path], (("Cache-Control", "max-age=86400"),))
         if not self.ok(): return
         try:
+            if u.path == "/api/settings": return self.send(200, settings())
+            if u.path == "/api/dirs": return self.send(200, dirs(urllib.parse.parse_qs(u.query).get("path", [""])[0]))
             if u.path == "/api/tracks":
                 q = urllib.parse.parse_qs(u.query)
                 return self.send(200, tracks(q.get("path", [""])[0], SHARE if q.get("in") == ["shared"] else MUSIC))
@@ -182,31 +186,123 @@ class H(BaseHTTPRequestHandler):
         if not self.ok(): return
         if self.headers.get("X-Partage") != "1": return self.send(403, {"error": "Requête refusée"})
         try:
-            path = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)))["path"]
-            fn = {"/api/share": share, "/api/unshare": unshare}[self.path]
-            with lock: fn(path)
-            threading.Thread(target=rescan, daemon=True).start(); self.send(200, state())
+            b = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)))
+            other = {"/api/settings": set_paths, "/api/account": set_account, "/api/mkdir": mkdir}.get(self.path)
+            with lock: out = other(b) if other else {"/api/share": share, "/api/unshare": unshare}[self.path](b["path"])
+            if other in (None, set_paths): threading.Thread(target=rescan, daemon=True).start()
+            self.send(200, out if other else state())
         except (KeyError, TypeError, json.JSONDecodeError): self.send(400, {"error": "Requête invalide"})
         except ValueError as e: self.send(409, {"error": str(e)})
         except OSError as e: print("erreur :", e, flush=True); self.send(500, {"error": "Erreur disque : " + (e.strerror or "inconnue")})
     def log_message(self, *a): pass
 
-def check():
-    """Refuse une configuration dangereuse, signale des hardlinks impossibles."""
-    if MODE not in ("hardlink", "copy"): sys.exit(f"SHARE_MODE doit valoir hardlink ou copy, pas « {MODE} »")
-    for name, d in (("MUSIC", MUSIC), ("SHARE", SHARE)):
-        if not os.path.isdir(d): sys.exit(f"{name} : dossier introuvable ({d})")
-    m, s = os.path.realpath(MUSIC), os.path.realpath(SHARE)
-    if os.path.commonpath([m, s]) in (m, s): sys.exit("MUSIC et SHARE doivent être deux dossiers séparés, aucun dans l'autre")
-    if not os.access(SHARE, os.W_OK): sys.exit(f"SHARE : écriture impossible ({SHARE})")
-    if MODE == "hardlink":
-        f = next((os.path.join(r, f) for r, _, fs in os.walk(MUSIC) for f in fs if not os.path.islink(os.path.join(r, f))), None)
-        if f:
-            t = os.path.join(SHARE, TMP + "-test")
-            try: os.link(f, t); os.unlink(t)
-            except OSError as e: print("attention :", NO_LINK, f"({e.strerror})", flush=True)
+def problem(music, share, mode):
+    """Première erreur d'une configuration, ou None."""
+    if mode not in ("hardlink", "copy"): return f"SHARE_MODE doit valoir hardlink ou copy, pas « {mode} »"
+    for name, d in (("bibliothèque (MUSIC)", music), ("partage (SHARE)", share)):
+        if not os.path.isdir(d): return f"{name} : dossier introuvable ({d})"
+    m, s = os.path.realpath(music), os.path.realpath(share)
+    if os.path.commonpath([m, s]) in (m, s): return "La bibliothèque et le partage doivent être deux dossiers séparés, aucun dans l'autre"
+    if not os.access(music, os.R_OK | os.X_OK): return f"Bibliothèque : lecture impossible ({music})"
+    if not os.access(share, os.W_OK | os.X_OK): return f"Partage : écriture impossible ({share})"
+
+def link_error(music, share):
+    """Essaie un vrai hardlink : deux montages Docker d'un même disque les refusent aussi."""
+    f = next((os.path.join(r, f) for r, _, fs in os.walk(music) for f in fs if not os.path.islink(os.path.join(r, f))), None)
+    if not f: return None
+    t = os.path.join(share, TMP + "-test")
+    try: os.link(f, t); os.unlink(t)
+    except OSError as e: return f"{NO_LINK} ({e.strerror})"
+
+def save(**new):
+    data = {**conf, **new}; f = os.path.join(CONFIG, "config.json"); t = f + ".tmp"
+    try:
+        with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as h: json.dump(data, h, ensure_ascii=False, indent=1)
+        os.replace(t, f)
+    except OSError: raise ValueError("Réglages non enregistrés : le dossier /config doit être accessible en écriture")
+    conf.clear(); conf.update(data)
+
+def start():
+    """Réglages du compose, puis ceux enregistrés depuis la page s'ils sont encore valables."""
+    global MUSIC, SHARE, MODE
+    try:
+        with open(os.path.join(CONFIG, "config.json")) as h: conf.update(json.load(h))
+    except FileNotFoundError: pass
+    except (OSError, ValueError) as e: sys.exit(f"config.json illisible : {e}")
+    if "music" in conf:
+        e = problem(conf["music"], conf["share"], conf["mode"])
+        if e: print("attention : réglages enregistrés ignorés :", e, flush=True)
+        else: MUSIC, SHARE, MODE = conf["music"], conf["share"], conf["mode"]
+    e = problem(MUSIC, SHARE, MODE)
+    if e: sys.exit(e)
+    e = MODE == "hardlink" and link_error(MUSIC, SHARE)
+    if e: print("attention :", e, flush=True)
+
+def inside(path):
+    """Chemin réel, seulement s'il est dans un dossier monté."""
+    p = os.path.realpath(path) if isinstance(path, str) and path.startswith("/") and "\0" not in path else ""
+    if not any(p == r or p.startswith(r.rstrip("/") + "/") for r in ROOTS): raise ValueError("Dossier non autorisé")
+    return p
+
+def dirs(path):
+    if not path: return {"path": "", "parent": None, "dirs": [{"name": r, "path": r} for r in ROOTS]}
+    p = inside(path)
+    try: names = sorted((e.name for e in os.scandir(p) if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")), key=str.lower)
+    except OSError as e: raise ValueError(f"Dossier illisible ({e.strerror})")
+    return {"path": p, "parent": "" if p in ROOTS else os.path.dirname(p), "dirs": [{"name": n, "path": os.path.join(p, n)} for n in names]}
+
+def mkdir(b):
+    name = str(b["name"]).strip()
+    if not name or name.startswith(".") or "/" in name or "\0" in name or len(name.encode()) > 200: raise ValueError("Nom de dossier invalide")
+    p = os.path.join(inside(b["path"]), name)
+    try: os.mkdir(p)
+    except FileExistsError: raise ValueError("Ce dossier existe déjà")
+    return dirs(p)
+
+def settings():
+    out = {"music": MUSIC, "share": SHARE, "mode": MODE, "user": conf.get("auth", {}).get("user", USER), "editable": os.access(CONFIG, os.W_OK), "slskd": None}
+    try: out["slskd"] = [{"path": x["localPath"], "files": x["files"]} for x in api("/shares").get("local", []) if not x.get("isExcluded")]
+    except Exception as e: print("slskd injoignable :", e, flush=True)
+    return out
+
+def set_paths(b):
+    global MUSIC, SHARE, MODE
+    m, s, mode = inside(b["music"]), inside(b["share"]), b["mode"]
+    mine = {os.path.realpath(x) for x in [SHARE, os.environ.get("SHARE", SHARE), *conf.get("shares", [])]}
+    e = problem(m, s, mode)
+    if e: raise ValueError(e)
+    # « Retirer » efface dans le partage : ne jamais accepter un dossier contenant déjà autre chose
+    if s not in mine and os.listdir(s): raise ValueError("Le dossier de partage doit être vide : la page y efface les albums retirés")
+    e = mode == "hardlink" and link_error(m, s)
+    if e: raise ValueError(e)
+    save(music=m, share=s, mode=mode, shares=sorted(mine | {s})); MUSIC, SHARE, MODE = m, s, mode; cache.clear()
+    return settings()
+
+digest = lambda pw, salt: hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 400_000).hex()
+
+def login(user, pw):
+    a = conf.get("auth")
+    if a: return hmac.compare_digest(digest(pw, a["salt"]), a["hash"]) & hmac.compare_digest(user.encode(), a["user"].encode())
+    return hmac.compare_digest(user.encode(), USER.encode()) & hmac.compare_digest(pw.encode(), PASS.encode())
+
+def allowed(header):
+    if not header: return False
+    k = hashlib.sha256(header.encode()).digest()
+    if k in passed: return True
+    try: user, _, pw = base64.b64decode(header.removeprefix("Basic ").encode(), validate=True).decode().partition(":")
+    except (binascii.Error, ValueError): return False
+    if login(user, pw): passed.add(k); return True
+    time.sleep(1); return False
+
+def set_account(b):
+    user, pw = str(b["user"]).strip(), str(b["password"])
+    if not login(conf.get("auth", {}).get("user", USER), str(b["current"])): time.sleep(1); raise ValueError("Mot de passe actuel incorrect")
+    if not user or ":" in user or len(user) > 64 or not user.isprintable(): raise ValueError("Nom d'utilisateur invalide (les deux-points sont interdits)")
+    if not 10 <= len(pw) <= 200: raise ValueError("Le nouveau mot de passe doit faire au moins 10 caractères")
+    salt = os.urandom(16).hex(); save(auth={"user": user, "salt": salt, "hash": digest(pw, salt)}); passed.clear()
+    return {"user": user}
 
 if __name__ == "__main__":
-    check(); print(f"prêt (mode {MODE})", flush=True)
+    start(); print(f"prêt (mode {MODE})", flush=True)
     threading.Thread(target=reader, daemon=True).start()
     ThreadingHTTPServer(("", 5031), H).serve_forever()

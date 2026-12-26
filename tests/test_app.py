@@ -1,4 +1,4 @@
-import errno, os, shutil, struct, sys, tempfile, unittest
+import base64, errno, os, shutil, struct, sys, tempfile, unittest
 from unittest import mock
 os.environ.update(SLSKD_URL="http://127.0.0.1:1", SLSKD_USER="u", SLSKD_PASS="p")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
@@ -40,6 +40,7 @@ class Incomplets(unittest.TestCase):
 class Partage(unittest.TestCase):
     def setUp(self):
         app.cache.clear(); self.d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.d)
+        app.conf.clear(); app.passed.clear(); app.CONFIG = os.path.join(self.d, "c"); os.mkdir(app.CONFIG); app.ROOTS = [os.path.realpath(self.d)]
         app.MUSIC, app.SHARE, app.MODE = os.path.join(self.d, "m"), os.path.join(self.d, "s"), "hardlink"
         os.makedirs(os.path.join(app.MUSIC, A, "CD 1")); os.mkdir(app.SHARE)
         for f in ("01.flac", "CD 1/02.flac", "cover.jpg"):
@@ -82,8 +83,38 @@ class Partage(unittest.TestCase):
         for p in ("..", "../m", "x/y", ""):
             with self.assertRaises(ValueError): app.tracks(p, app.MUSIC)
     def test_config(self):
-        app.check()
+        self.assertIsNone(app.problem(app.MUSIC, app.SHARE, app.MODE))
         for k, v in (("MODE", "symlink"), ("SHARE", app.MUSIC), ("SHARE", os.path.join(app.MUSIC, A)), ("MUSIC", self.d), ("SHARE", "/inexistant")):
-            with self.subTest(v), mock.patch.object(app, k, v), self.assertRaises(SystemExit): app.check()
+            with self.subTest(v), mock.patch.object(app, k, v), self.assertRaises(SystemExit): app.start()
 
+    def test_reglages(self):
+        d = os.path.realpath(self.d); new = os.path.join(d, "s2"); films = os.path.join(d, "films"); os.mkdir(films)
+        with open(os.path.join(films, "f.mkv"), "w") as h: h.write("x")
+        old = {"music": app.MUSIC, "share": app.SHARE, "mode": "hardlink"}
+        for bad, msg in (({"share": films}, "vide"), ({"share": "/etc"}, "autorisé"), ({"share": d + "/../x"}, "autorisé"), ({"music": d}, "séparés"), ({"mode": "x"}, "SHARE_MODE"), ({"share": os.path.join(d, "non")}, "introuvable")):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, msg): app.set_paths({**old, **bad})
+        self.assertEqual(app.mkdir({"path": d, "name": "s2"})["path"], new)
+        for n in ("../x", "", ".x", "s2"):
+            with self.assertRaises(ValueError): app.mkdir({"path": d, "name": n})
+        first = app.SHARE; app.share(A)
+        with mock.patch.object(app, "api", side_effect=OSError): app.set_paths({**old, "share": new, "mode": "copy"})
+        app.share(A); self.assertEqual(self.nlink(), 1)
+        with mock.patch.object(app, "api", side_effect=OSError): app.set_paths({**old, "share": first})  # ancien partage non vide : connu, donc accepté
+        app.MUSIC = app.SHARE = "/x"; app.conf.clear(); app.start(); self.assertEqual(app.SHARE, os.path.realpath(first))
+    def test_dossiers(self):
+        os.symlink("/etc", os.path.join(self.d, "lien")); self.assertNotIn("lien", [x["name"] for x in app.dirs(self.d)["dirs"]])
+        for p in ("/etc", os.path.join(self.d, "lien"), self.d + "/..", self.d + "x", "m"):
+            with self.subTest(p), self.assertRaises(ValueError): app.dirs(p)
+        self.assertEqual(app.dirs("")["dirs"][0]["path"], os.path.realpath(self.d))
+    @mock.patch("time.sleep")
+    def test_compte(self, _):
+        h = lambda u, p: "Basic " + base64.b64encode(f"{u}:{p}".encode()).decode()
+        self.assertTrue(app.allowed(h("u", "p"))); self.assertFalse(app.allowed(h("u", "x")))
+        for x in (None, "", "Basic", "Basic é", "Basic !!", "Bearer x"): self.assertFalse(app.allowed(x))
+        ok = {"current": "p", "user": "moi", "password": "un:long mot é"}
+        for bad in ({"current": "x"}, {"user": "a:b"}, {"user": ""}, {"password": "court"}):
+            with self.subTest(bad), self.assertRaises(ValueError): app.set_account({**ok, **bad})
+        app.set_account(ok); self.assertFalse(app.allowed(h("u", "p"))); self.assertTrue(app.allowed(h("moi", "un:long mot é")))
+        f = os.path.join(app.CONFIG, "config.json"); self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        with open(f) as x: self.assertNotIn("long mot", x.read())
 if __name__ == "__main__": unittest.main()

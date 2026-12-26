@@ -19,5 +19,7 @@ services:
       - SHARE_MODE=${SHARE_MODE:-hardlink}
     volumes:
       - ./app:/app:ro
+      # Réglages faits depuis la page (doit appartenir à PUID:PGID)
+      - ./config:/config
       # Un seul montage pour les deux dossiers : indispensable aux hardlinks
       - ${DATA_DIR:?}:/data

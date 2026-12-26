@@ -6,7 +6,9 @@ services:
       - MUSIC=/music
       - SHARE=/share
       - SHARE_MODE=copy
+      - ROOTS=/music:/share
     volumes: !override
       - ./app:/app:ro
+      - ./config:/config
       - ${MUSIC_DIR:?}:/music:ro
       - ${SHARE_DIR:?}:/share

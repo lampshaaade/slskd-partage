@@ -5,6 +5,7 @@ Petite page web pour choisir, album par album, ce que l'on partage sur Soulseek 
 - **Partagés** : les albums diffusés, avec un bouton pour les retirer.
 - **Ma musique** : la bibliothèque, avec pochettes et bouton de partage.
 - **Statistiques** : état du compte et du VPN, envois et réceptions, utilisateurs et dossiers les plus demandés.
+- **Réglages** : dossiers source et de partage, hardlink ou copie, identifiants de la page.
 
 Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection. Un clic sur un artiste n'affiche que ses albums, un clic sur un album déplie ses titres.
 
@@ -59,7 +60,7 @@ SHARE_DIR=/mnt/autre-disque/partage
 
 Changer de mode n'affecte que les prochains albums partagés. Au démarrage, `docker logs slskd-partage` signale un dossier introuvable ou des hardlinks impossibles.
 
-Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD_URL`, `SLSKD_USER` et `SLSKD_PASS`.
+Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD_URL`, `SLSKD_USER`, `SLSKD_PASS`, `ROOTS` et `CONFIG_DIR`.
 
 ## Bon à savoir
 
@@ -70,6 +71,15 @@ Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD
 - **Installation sur téléphone** : la page peut s'ajouter à l'écran d'accueil. Sur Android, l'installation en vraie application demande une adresse en HTTPS.
 - La bibliothèque est gardée en mémoire 5 minutes. Le bouton **Actualiser** la relit tout de suite.
 
+## Réglages depuis la page
+
+Le `.env` donne les valeurs de départ. Les changements faits dans l'onglet **Réglages** sont enregistrés dans `config/config.json` et passent ensuite en priorité. Ce dossier doit appartenir à `PUID:PGID` : `sudo chown 1000:1000 config`.
+
+- Seuls les dossiers montés dans le conteneur sont proposés (`ROOTS`, `/data` par défaut).
+- Un nouveau dossier de partage doit être **vide**, car retirer un album y efface des fichiers.
+- **slskd doit partager le même dossier** : changer le partage ici ne modifie pas la configuration de slskd.
+- Le mot de passe de la page est enregistré sous forme d'empreinte. **Oublié ?** Supprimer `config/config.json` et redémarrer : les valeurs du `.env` reviennent.
+
 ## Tests
 
 ```sh
@@ -78,7 +88,7 @@ python3 -m unittest discover tests
 
 ## Sécurité
 
-L'authentification est en HTTP Basic, sans chiffrement ni limite de tentatives. À garder sur le réseau local, ou derrière un proxy HTTPS.
+L'authentification est en HTTP Basic, sans chiffrement, avec seulement une seconde d'attente après un échec. À garder sur le réseau local, ou derrière un proxy HTTPS.
 
 ## Droit d'auteur
 
