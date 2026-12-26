@@ -1,27 +1,50 @@
 """Petite page web : choisir les albums partagés sur Soulseek (hardlinks ou copies) et voir les stats slskd."""
 import base64, errno, hmac, json, os, re, shutil, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import tags
 MUSIC, SHARE = os.environ.get("MUSIC", "/data/music"), os.environ.get("SHARE", "/data/partage-soulseek")
 MODE = os.environ.get("SHARE_MODE", "hardlink").strip().lower()
 URL, USER, PASS = os.environ["SLSKD_URL"], os.environ["SLSKD_USER"], os.environ["SLSKD_PASS"]
 AUTH = "Basic " + base64.b64encode(f"{USER}:{PASS}".encode()).decode()
-HTML = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), "rb").read()
+HERE = os.path.dirname(os.path.abspath(__file__))
+asset = lambda n: open(os.path.join(HERE, n), "rb").read()
+HTML = asset("index.html")
+PUBLIC = {"/manifest.webmanifest": (asset("manifest.webmanifest"), "application/manifest+json"), **{f"/icon-{n}.png": (asset(f"icon-{n}.png"), "image/png") for n in (180, 192, 512)}}
 AUDIO = (".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".ape", ".wv", ".wma")
 TMP = ".partage-tmp"
 NO_LINK = "Hardlink impossible entre ces dossiers : utiliser un seul montage sur le même disque, ou SHARE_MODE=copy"
 CACHE = 300  # secondes avant de relire la bibliothèque
 lock, scan_lock, token, cache = threading.Lock(), threading.Lock(), [None], {}
+known, wanted, wake = {}, set(), threading.Event()  # tags lus en arrière-plan, par fichier
 
-def albums(root):
+def tag(path, st=None, now=False):
+    """Tags d'un fichier ; s'ils ne sont pas encore connus, demande leur lecture en arrière-plan."""
+    st = st or os.stat(path); k = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    if k not in known:
+        if not now: wanted.add((k, path)); wake.set(); return None
+        known[k] = tags.read(path)
+    return known[k]
+
+def reader():
+    while True:
+        wake.wait(); wake.clear()
+        while wanted:
+            k, path = wanted.pop(); known[k] = tags.read(path)
+
+def albums(root, only=None):
     """Albums = racine/Artiste/Album, ou racine/Dossier s'il contient directement des fichiers."""
     out = {}
     def info(d, files):
         st = [(f, os.stat(f)) for f in files]
+        rel = {os.path.relpath(f, d): (f, s) for f, s in st if f.lower().endswith(AUDIO)}
+        first = {}  # un fichier par disque suffit pour connaître le nombre de titres
+        for x in sorted(rel): first.setdefault(tags.number(x)[0], x)
         ds = os.stat(d); y = re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", os.path.basename(d))
         return {"files": sum(f.lower().endswith(AUDIO) for f in files), "added": int(getattr(ds, "st_birthtime", ds.st_mtime)), "year": int(y[-1]) if y else None,
-                "formats": sorted({f.rsplit(".", 1)[-1].upper() for f in files if f.lower().endswith(AUDIO)}), "size": sum(s.st_size for _, s in st),
+                "names": (rel, set(first.values())), "formats": sorted({f.rsplit(".", 1)[-1].upper() for f in files if f.lower().endswith(AUDIO)}), "size": sum(s.st_size for _, s in st),
                 "ino": {s.st_ino for f, s in st if f.lower().endswith(AUDIO)}}
     for top in sorted(os.listdir(root), key=str.lower):
+        if only is not None and top != only.split("/")[0]: continue
         p = os.path.join(root, top)
         if top.startswith(".") or os.path.islink(p) or not os.path.isdir(p): continue
         direct = [e.path for e in os.scandir(p) if e.is_file(follow_symlinks=False)]
@@ -40,12 +63,27 @@ def library(fresh=False):
             cache.update(root=MUSIC, data=albums(MUSIC), at=time.monotonic())
         return cache["data"]
 
+def gaps(v):
+    rel, first = v["names"]
+    return tags.missing(list(rel), lambda x: tag(*rel[x]) if x in first else None)
+
+def tracks(path, root):
+    v = albums(root, path).get(path)
+    if not v: raise ValueError("Album introuvable, actualise la liste")
+    out = []
+    for x, (f, s) in v["names"][0].items():
+        t = tag(f, s, now=True); d, n = tags.number(x)
+        out.append((t.get("disc", d), t.get("track", n) or 999, {"name": os.path.basename(x), "disc": t.get("disc", d), "size": s.st_size, "seconds": t.get("seconds")}))
+    return [x[2] for x in sorted(out, key=lambda x: (x[0], x[1], x[2]["name"]))]
+
 def state(fresh=False):
     lib, sh = library(fresh), albums(SHARE)
     by = {i: k for k, v in sh.items() for i in v["ino"]}
-    row = lambda k, v: {"path": k, **{x: v[x] for x in ("files", "size", "added", "year", "formats")}}
-    return {"mode": MODE, "library": [{**row(k, v), "shared": next((by[i] for i in v["ino"] if i in by), k if k in sh else None)} for k, v in lib.items()],
+    row = lambda k, v: {"path": k, **{x: v[x] for x in ("files", "size", "added", "year", "formats")}, "missing": gaps(v)}
+    out = {"mode": MODE, "library": [{**row(k, v), "shared": next((by[i] for i in v["ino"] if i in by), k if k in sh else None)} for k, v in lib.items()],
             "shared": [row(k, v) for k, v in sh.items()]}
+    out["checking"] = bool(wanted)
+    return out
 
 def api(path, method="GET", retry=True):
     if not token[0]:
@@ -121,8 +159,12 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         if u.path == "/health": return self.send(200, {"ok": True})
+        if u.path in PUBLIC: return self.send(200, *PUBLIC[u.path], (("Cache-Control", "max-age=86400"),))
         if not self.ok(): return
         try:
+            if u.path == "/api/tracks":
+                q = urllib.parse.parse_qs(u.query)
+                return self.send(200, tracks(q.get("path", [""])[0], SHARE if q.get("in") == ["shared"] else MUSIC))
             if u.path == "/": return self.send(200, HTML, "text/html; charset=utf-8", (("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"),))
             if u.path == "/api/state": return self.send(200, state("refresh" in urllib.parse.parse_qs(u.query, keep_blank_values=True)))
             if u.path == "/api/stats": return self.send(200, stats())
@@ -133,6 +175,7 @@ class H(BaseHTTPRequestHandler):
                         f = os.path.join(root, p, n)
                         if os.path.isfile(f) and not os.path.islink(f): return self.send(200, open(f, "rb").read(), "image/png" if n.endswith("png") else "image/jpeg", (("Cache-Control", "private, max-age=86400"),))
             self.send(404, {"error": "Introuvable"})
+        except ValueError as e: self.send(404, {"error": str(e)})
         except Exception as e:
             print("erreur :", type(e).__name__, e, flush=True); self.send(502, {"error": "slskd ou le disque ne répond pas"})
     def do_POST(self):
@@ -165,4 +208,5 @@ def check():
 
 if __name__ == "__main__":
     check(); print(f"prêt (mode {MODE})", flush=True)
+    threading.Thread(target=reader, daemon=True).start()
     ThreadingHTTPServer(("", 5031), H).serve_forever()

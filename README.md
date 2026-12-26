@@ -6,7 +6,9 @@ Petite page web pour choisir, album par album, ce que l'on partage sur Soulseek 
 - **Ma musique** : la bibliothèque, avec pochettes et bouton de partage.
 - **Statistiques** : état du compte et du VPN, envois et réceptions, utilisateurs et dossiers les plus demandés.
 
-Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection. Un clic sur un artiste n'affiche que ses albums.
+Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection. Un clic sur un artiste n'affiche que ses albums, un clic sur un album déplie ses titres.
+
+Les albums qui semblent **incomplets** sont signalés et filtrables.
 
 Thème clair, sombre ou automatique. Raccourcis : `/` pour rechercher, `Échap` pour effacer la recherche.
 
@@ -63,6 +65,9 @@ Sans Docker, `app/app.py` lit directement `MUSIC`, `SHARE`, `SHARE_MODE`, `SLSKD
 
 - **Date d'ajout** : date de dernière modification du dossier de l'album. Linux n'expose pas simplement la date de création à Python ; ajouter ou retirer un fichier de l'album la met donc à jour.
 - **Année** : lue dans le nom du dossier, par exemple `Album (1977)`.
+- **Albums incomplets** : déduits des trous dans la numérotation et du nombre de titres inscrit dans les tags (FLAC et MP3). C'est un indice, pas une certitude : des tags faux donnent un résultat faux.
+- **Durées** : affichées pour les FLAC seulement.
+- **Installation sur téléphone** : la page peut s'ajouter à l'écran d'accueil. Sur Android, l'installation en vraie application demande une adresse en HTTPS.
 - La bibliothèque est gardée en mémoire 5 minutes. Le bouton **Actualiser** la relit tout de suite.
 
 ## Tests
