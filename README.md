@@ -6,7 +6,9 @@ Petite page web pour choisir, album par album, ce que l'on partage sur Soulseek 
 - **Ma musique** : la bibliothèque, avec pochettes et bouton de partage.
 - **Statistiques** : état du compte et du VPN, envois et réceptions, utilisateurs et dossiers les plus demandés.
 
-Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection.
+Tri par artiste, album, date d'ajout, année, taille ou nombre de titres ; filtres par texte (sans tenir compte des accents), statut et format. La liste s'affiche par lots de 100 pour rester fluide avec une grosse collection. Un clic sur un artiste n'affiche que ses albums.
+
+Thème clair, sombre ou automatique. Raccourcis : `/` pour rechercher, `Échap` pour effacer la recherche.
 
 Le partage se fait par **hardlinks** (aucune place en plus) ou par **copie**, au choix. Retirer un album du partage ne touche jamais la bibliothèque. Un scan slskd est lancé après chaque changement.
 
